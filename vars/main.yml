@@ -1,0 +1,19 @@
+---
+# Target validation
+required_ubuntu_release: "noble"
+min_root_free_mb: 2048
+
+# Update policy
+security_apt_release: "noble-security"
+full_upgrade: false
+hotfix_packages: []
+
+# Reboot policy
+reboot_if_required: false
+
+# Rolling update policy
+patch_serial: 1
+patch_max_fail_percentage: 0
+
+# Evidence
+evidence_directory: "../reports"
