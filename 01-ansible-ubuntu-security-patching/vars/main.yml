@@ -3,17 +3,26 @@
 required_ubuntu_release: "noble"
 min_root_free_mb: 2048
 
-# Update policy
+# APT update policy
 security_apt_release: "noble-security"
 full_upgrade: false
+
+# Optional hotfix packages
+# Example:
+# hotfix_packages:
+#   - name: openssh-server
+#     min_version: "1:9.6p1-3ubuntu13.14"
 hotfix_packages: []
 
 # Reboot policy
 reboot_if_required: false
+reboot_timeout: 900
+reboot_connect_timeout: 10
+reboot_post_delay: 30
 
 # Rolling update policy
 patch_serial: 1
 patch_max_fail_percentage: 0
 
-# Evidence
+# Reporting
 evidence_directory: "../reports"
