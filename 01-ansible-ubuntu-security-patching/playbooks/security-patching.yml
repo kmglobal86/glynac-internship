@@ -2,7 +2,7 @@
 - name: Ubuntu 24.04 security patching
   hosts: ubuntu_targets
   become: true
-  gather_facts: true
+  gather_facts: false
 
   serial: "{{ patch_serial }}"
   max_fail_percentage: "{{ patch_max_fail_percentage }}"
@@ -11,36 +11,53 @@
     - ../vars/main.yml
 
   tasks:
-    - name: Validate Ubuntu release
+    # ---------------------------------------------------------
+    # PHASE 1: PRECHECKS - NO PACKAGE CHANGES BEFORE THESE PASS
+    # ---------------------------------------------------------
+
+    - name: Read operating system release information
+      ansible.builtin.command:
+        cmd: grep '^VERSION_CODENAME=' /etc/os-release
+      register: os_release_check
+      changed_when: false
+
+    - name: Validate Ubuntu 24.04 Noble
       ansible.builtin.assert:
         that:
-          - ansible_distribution == "Ubuntu"
-          - ansible_distribution_release == required_ubuntu_release
+          - >-
+              os_release_check.stdout ==
+              ("VERSION_CODENAME=" ~ required_ubuntu_release)
         fail_msg: >-
-          Unsupported OS. This playbook requires Ubuntu 24.04
-          (noble). Detected {{ ansible_distribution }}
-          {{ ansible_distribution_version }}
-          ({{ ansible_distribution_release }}).
+          Unsupported operating system. This playbook requires
+          Ubuntu 24.04 Noble. Detected: {{ os_release_check.stdout }}
 
-    - name: Find root filesystem
+    - name: Check root filesystem available space
+      ansible.builtin.command:
+        cmd: df -Pm /
+      register: root_disk_check
+      changed_when: false
+
+    - name: Calculate root filesystem free space
       ansible.builtin.set_fact:
-        root_filesystem: "{{ ansible_mounts | selectattr('mount', 'equalto', '/') | first }}"
+        root_free_mb: "{{ root_disk_check.stdout_lines[1].split()[3] | int }}"
 
     - name: Validate root filesystem free space
       ansible.builtin.assert:
         that:
-          - root_filesystem.size_available >= (min_root_free_mb | int * 1024 * 1024)
+          - root_free_mb | int >= min_root_free_mb | int
         fail_msg: >-
           Insufficient root filesystem space.
           Required: {{ min_root_free_mb }} MB.
-          Available: {{ (root_filesystem.size_available / 1024 / 1024) | round(0) }} MB.
+          Available: {{ root_free_mb }} MB.
 
-    - name: Check APT lock availability
+    - name: Verify fuser is available for APT lock checks
+      ansible.builtin.stat:
+        path: /usr/bin/fuser
+      register: fuser_check
+      failed_when: not fuser_check.stat.exists
+
+    - name: Check APT and dpkg locks
       ansible.builtin.shell: |
-        command -v fuser >/dev/null 2>&1 || {
-          echo "Cannot check APT locks: fuser is unavailable."
-          exit 2
-        }
         for lock in \
           /var/lib/dpkg/lock-frontend \
           /var/lib/dpkg/lock \
@@ -48,25 +65,257 @@
           /var/cache/apt/archives/lock
         do
           if fuser "$lock" >/dev/null 2>&1; then
-            echo "APT lock is currently held: $lock"
+            echo "APT lock is held: $lock"
             exit 1
           fi
         done
-        echo "APT locks are available."
+        echo "All APT locks are available."
       args:
         executable: /bin/bash
       register: apt_lock_check
       changed_when: false
       failed_when: apt_lock_check.rc != 0
 
-    - name: Refresh APT package cache
+    - name: Gather host facts after prechecks
+      ansible.builtin.setup:
+
+    - name: Record initial installed package versions
+      ansible.builtin.package_facts:
+        manager: apt
+      register: before_package_facts
+
+    - name: Confirm prechecks passed
+      ansible.builtin.debug:
+        msg:
+          - "Host: {{ inventory_hostname }}"
+          - "OS: Ubuntu {{ ansible_distribution_version }}"
+          - "Codename: {{ ansible_distribution_release }}"
+          - "Root free space: {{ root_free_mb }} MB"
+          - "APT locks: available"
+
+    # ---------------------------------------------------------
+    # PHASE 2: REFRESH PACKAGE METADATA
+    # ---------------------------------------------------------
+
+    - name: Refresh APT package metadata
       ansible.builtin.apt:
         update_cache: true
         cache_valid_time: 0
+      changed_when: false
 
-    - name: Report initial precheck completion
+    # ---------------------------------------------------------
+    # PHASE 3: SECURITY PATCHING
+    # ---------------------------------------------------------
+
+    - name: Apply security updates or full upgrade
+      ansible.builtin.apt:
+        upgrade: "{{ 'dist' if full_upgrade | bool else 'safe' }}"
+        default_release: "{{ security_apt_release }}"
+        update_cache: false
+      register: patch_result
+
+    # ---------------------------------------------------------
+    # PHASE 4: OPTIONAL HOTFIX PACKAGES
+    # ---------------------------------------------------------
+
+    - name: Validate hotfix package definitions
+      ansible.builtin.assert:
+        that:
+          - item.name is defined
+          - item.min_version is defined
+          - item.name | length > 0
+          - item.min_version | length > 0
+        fail_msg: "Each hotfix requires a package name and minimum version."
+      loop: "{{ hotfix_packages }}"
+      loop_control:
+        label: "{{ item.name | default('undefined package') }}"
+
+    - name: Apply configured hotfix packages
+      ansible.builtin.apt:
+        name: "{{ item.name }}"
+        state: latest
+        default_release: "{{ security_apt_release }}"
+      loop: "{{ hotfix_packages }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: hotfix_packages | length > 0
+
+    - name: Verify configured hotfix minimum versions
+      ansible.builtin.shell: |
+        installed_version="$(dpkg-query -W
+          -f='${Version}' "{{ item.name }}" 2>/dev/null)" || {
+          exit 1
+        }
+
+        if ! dpkg --compare-versions "$installed_version" ge
+          "{{ item.min_version }}"; then
+          echo "Required: {{ item.min_version }}"
+          echo "Installed: $installed_version"
+          exit 1
+        fi
+
+        echo "{{ item.name }}: $installed_version"
+      args:
+        executable: /bin/bash
+      register: hotfix_verification
+      changed_when: false
+      failed_when: hotfix_verification.rc != 0
+      loop: "{{ hotfix_packages }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: hotfix_packages | length > 0
+
+    # ---------------------------------------------------------
+    # PHASE 5: REBOOT DECISION
+    # ---------------------------------------------------------
+
+    - name: Check whether reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_marker
+
+    - name: Record reboot decision
+      ansible.builtin.set_fact:
+        reboot_was_required: "{{ reboot_marker.stat.exists }}"
+        reboot_performed: false
+        reboot_pending: >-
+          {{ reboot_marker.stat.exists and
+             not (reboot_if_required | bool) }}
+
+    - name: Report pending reboot when automatic reboot is disabled
       ansible.builtin.debug:
         msg: >-
-          Prechecks passed on {{ inventory_hostname }}.
-          Ubuntu {{ ansible_distribution_version }},
-          root free space {{ (root_filesystem.size_available / 1024 / 1024) | round(0) }} MB.
+          A reboot is required on {{ inventory_hostname }},
+          but reboot_if_required is false.
+          The host will not be rebooted automatically.
+      when:
+        - reboot_marker.stat.exists
+        - not (reboot_if_required | bool)
+
+    - name: Reboot host when explicitly enabled and required
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ reboot_timeout }}"
+        connect_timeout: "{{ reboot_connect_timeout }}"
+        post_reboot_delay: "{{ reboot_post_delay }}"
+        test_command: whoami
+      when:
+        - reboot_marker.stat.exists
+        - reboot_if_required | bool
+
+    - name: Record successful reboot
+      ansible.builtin.set_fact:
+        reboot_performed: true
+        reboot_pending: false
+      when:
+        - reboot_marker.stat.exists
+        - reboot_if_required | bool
+
+    # ---------------------------------------------------------
+    # PHASE 6: POST-PATCH VERIFICATION
+    # ---------------------------------------------------------
+
+    - name: Verify Ubuntu host is reachable after patching
+      ansible.builtin.ping:
+
+    - name: Check for remaining security updates
+      ansible.builtin.shell: |
+        set -o pipefail
+        apt-get -s -o Debug::NoLocking=1 \
+          -t '{{ security_apt_release }}' upgrade |
+          awk '/^Inst / { count++ } END { print count+0 }'
+      args:
+        executable: /bin/bash
+      register: pending_security_updates
+      changed_when: false
+
+    - name: Fail if security updates remain
+      ansible.builtin.assert:
+        that:
+          - pending_security_updates.stdout | int == 0
+        fail_msg: >-
+          Security updates remain pending on {{ inventory_hostname }}.
+          Pending package count: {{ pending_security_updates.stdout }}.
+
+    - name: Record final installed package versions
+      ansible.builtin.package_facts:
+        manager: apt
+      register: after_package_facts
+
+    - name: Initialize package change report
+      ansible.builtin.set_fact:
+        package_changes: []
+
+    - name: Identify changed package versions
+      ansible.builtin.set_fact:
+        package_changes: >-
+          {{ package_changes + [
+            item.key ~ ': ' ~ old_version ~ ' -> ' ~ new_version
+          ] }}
+      vars:
+        old_version: "{{ item.value[0].version }}"
+        new_version: >-
+          {{ after_package_facts.ansible_facts.packages[item.key][0].version
+             | default(old_version) }}
+      loop: "{{ before_package_facts.ansible_facts.packages | dict2items }}"
+      when: old_version != new_version
+      loop_control:
+        label: "{{ item.key }}"
+
+    # ---------------------------------------------------------
+    # PHASE 7: EVIDENCE REPORT
+    # ---------------------------------------------------------
+
+    - name: Create controller evidence directory
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/{{ evidence_directory }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+
+    - name: Generate patch execution report
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/{{ evidence_directory }}/
+          {{ inventory_hostname }}-patch-report.txt"
+        content: |
+          Ubuntu Security Patching Report
+          =================================
+
+          Timestamp: {{ ansible_date_time.iso8601 }}
+          Host: {{ inventory_hostname }}
+          OS: Ubuntu {{ ansible_distribution_version }}
+          Codename: {{ ansible_distribution_release }}
+
+          Update mode: >-
+            {{ "Full upgrade" if full_upgrade | bool
+               else "Security only" }}
+
+          Packages upgraded:
+          {% if package_changes | length > 0 %}
+          {% for package in package_changes %}
+          - {{ package }}
+          {% endfor %}
+          {% else %}
+          - No package version changes detected.
+          {% endif %}
+
+          Reboot required: {{ reboot_was_required }}
+          Reboot performed: {{ reboot_performed }}
+          Reboot pending: {{ reboot_pending }}
+
+          Remaining security updates: {{ pending_security_updates.stdout }}
+
+          Patch task changed: {{ patch_result.changed | default(false) }}
+      delegate_to: localhost
+      become: false
+
+    - name: Display final patch summary
+      ansible.builtin.debug:
+        msg:
+          - "Host: {{ inventory_hostname }}"
+          - "Packages changed: {{ package_changes | length }}"
+          - "Reboot required: {{ reboot_was_required }}"
+          - "Reboot performed: {{ reboot_performed }}"
+          - "Reboot pending: {{ reboot_pending }}"
+          - "Remaining security updates: {{ pending_security_updates.stdout }}"
+          - "Report saved under {{ evidence_directory }}"
