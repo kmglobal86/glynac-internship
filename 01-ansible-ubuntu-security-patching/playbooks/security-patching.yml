@@ -130,7 +130,7 @@
       loop_control:
         label: "{{ item.name | default('undefined package') }}"
 
-    - name: Apply configured hotfix packages
+    - name: Apply configured hotfix packages  # noqa: package-latest
       ansible.builtin.apt:
         name: "{{ item.name }}"
         state: latest
@@ -275,8 +275,10 @@
 
     - name: Generate patch execution report
       ansible.builtin.copy:
-        dest: "{{ playbook_dir }}/{{ evidence_directory }}/
-          {{ inventory_hostname }}-patch-report.txt"
+        dest: >-
+          {{ playbook_dir }}/{{ evidence_directory }}/
+          {{ inventory_hostname }}-patch-report.txt
+        mode: "0644"
         content: |
           Ubuntu Security Patching Report
           =================================
