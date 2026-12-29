@@ -27,3 +27,10 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.swp
+
+# Backup files
+*.backup
+inventory/hosts.ini
+
+# Legacy root reports; canonical evidence is under evidence/reports
+/reports/

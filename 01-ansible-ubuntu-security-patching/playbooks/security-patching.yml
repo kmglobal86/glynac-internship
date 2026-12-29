@@ -19,6 +19,7 @@
       ansible.builtin.command:
         cmd: grep '^VERSION_CODENAME=' /etc/os-release
       register: os_release_check
+      check_mode: false
       changed_when: false
 
     - name: Validate Ubuntu 24.04 Noble
@@ -35,6 +36,7 @@
       ansible.builtin.command:
         cmd: df -Pm /
       register: root_disk_check
+      check_mode: false
       changed_when: false
 
     - name: Calculate root filesystem free space
@@ -73,6 +75,7 @@
       args:
         executable: /bin/bash
       register: apt_lock_check
+      check_mode: false
       changed_when: false
       failed_when: apt_lock_check.rc != 0
 
@@ -107,14 +110,45 @@
     # PHASE 3: SECURITY PATCHING
     # ---------------------------------------------------------
 
-    - name: Apply security updates or full upgrade
+    - name: Identify upgrade candidates from the Ubuntu security pocket
+      ansible.builtin.shell: |
+        set -o pipefail
+        apt-get -s -o Debug::NoLocking=1 \
+          -t '{{ security_apt_release }}' upgrade |
+          awk -v pocket='{{ security_apt_release }}' '
+            /^Inst / && index($0, pocket) {
+              package=$2
+              version=$4
+              sub(/^\(/, "", version)
+              print package "=" version
+            }
+          '
+      args:
+        executable: /bin/bash
+      register: security_update_candidates
+      changed_when: false
+      failed_when: security_update_candidates.rc != 0
+      check_mode: false
+
+    - name: Display selected security package candidates
+      ansible.builtin.debug:
+        msg: >-
+          Security packages selected:
+          {{ security_update_candidates.stdout_lines | default([]) }}
+
+    - name: Apply only selected security package versions
       ansible.builtin.apt:
-        upgrade: "{{ 'dist' if full_upgrade | bool else 'safe' }}"
+        name: "{{ security_update_candidates.stdout_lines }}"
+        state: present
         default_release: "{{ security_apt_release }}"
         update_cache: false
       register: patch_result
+      when: security_update_candidates.stdout_lines | length > 0
 
-    # ---------------------------------------------------------
+    - name: Report when no security updates are available
+      ansible.builtin.debug:
+        msg: "No applicable security updates were found."
+      when: security_update_candidates.stdout_lines | length == 0
     # PHASE 4: OPTIONAL HOTFIX PACKAGES
     # ---------------------------------------------------------
 
@@ -163,7 +197,9 @@
       loop: "{{ hotfix_packages }}"
       loop_control:
         label: "{{ item.name }}"
-      when: hotfix_packages | length > 0
+      when:
+        - hotfix_packages | length > 0
+        - not ansible_check_mode
 
     # ---------------------------------------------------------
     # PHASE 5: REBOOT DECISION
@@ -180,7 +216,8 @@
         reboot_performed: false
         reboot_pending: >-
           {{ reboot_marker.stat.exists and
-             not (reboot_if_required | bool) }}
+             (ansible_check_mode or
+              not (reboot_if_required | bool)) }}
 
     - name: Report pending reboot when automatic reboot is disabled
       ansible.builtin.debug:
@@ -199,6 +236,7 @@
         post_reboot_delay: "{{ reboot_post_delay }}"
         test_command: whoami
       when:
+        - not ansible_check_mode
         - reboot_marker.stat.exists
         - reboot_if_required | bool
 
@@ -207,6 +245,7 @@
         reboot_performed: true
         reboot_pending: false
       when:
+        - not ansible_check_mode
         - reboot_marker.stat.exists
         - reboot_if_required | bool
 
@@ -217,25 +256,33 @@
     - name: Verify Ubuntu host is reachable after patching
       ansible.builtin.ping:
 
-    - name: Check for remaining security updates
+    - name: Recheck remaining security update candidates
       ansible.builtin.shell: |
         set -o pipefail
         apt-get -s -o Debug::NoLocking=1 \
           -t '{{ security_apt_release }}' upgrade |
-          awk '/^Inst / { count++ } END { print count+0 }'
+          awk -v pocket='{{ security_apt_release }}' '
+            /^Inst / && index($0, pocket) {
+              package=$2
+              version=$4
+              sub(/^\(/, "", version)
+              print package "=" version
+            }
+          '
       args:
         executable: /bin/bash
       register: pending_security_updates
       changed_when: false
+      check_mode: false
 
     - name: Fail if security updates remain
       ansible.builtin.assert:
         that:
-          - pending_security_updates.stdout | int == 0
+          - pending_security_updates.stdout_lines | length == 0
         fail_msg: >-
           Security updates remain pending on {{ inventory_hostname }}.
-          Pending package count: {{ pending_security_updates.stdout }}.
-
+          Pending packages: {{ pending_security_updates.stdout_lines }}
+      when: not ansible_check_mode
     - name: Record final installed package versions
       ansible.builtin.package_facts:
         manager: apt
@@ -276,8 +323,8 @@
     - name: Generate patch execution report
       ansible.builtin.copy:
         dest: >-
-          {{ playbook_dir }}/{{ evidence_directory }}/
-          {{ inventory_hostname }}-patch-report.txt
+          {{ playbook_dir ~ '/' ~ evidence_directory ~ '/' ~
+             inventory_hostname ~ '-patch-report.txt' }}
         mode: "0644"
         content: |
           Ubuntu Security Patching Report
@@ -288,9 +335,7 @@
           OS: Ubuntu {{ ansible_distribution_version }}
           Codename: {{ ansible_distribution_release }}
 
-          Update mode: >-
-            {{ "Full upgrade" if full_upgrade | bool
-               else "Security only" }}
+          Update mode: Security only
 
           Packages upgraded:
           {% if package_changes | length > 0 %}
@@ -305,7 +350,14 @@
           Reboot performed: {{ reboot_performed }}
           Reboot pending: {{ reboot_pending }}
 
-          Remaining security updates: {{ pending_security_updates.stdout }}
+          Remaining security updates:
+          {% if pending_security_updates.stdout_lines | length > 0 %}
+          {% for package in pending_security_updates.stdout_lines %}
+          - {{ package }}
+          {% endfor %}
+          {% else %}
+          - None
+          {% endif %}
 
           Patch task changed: {{ patch_result.changed | default(false) }}
       delegate_to: localhost
