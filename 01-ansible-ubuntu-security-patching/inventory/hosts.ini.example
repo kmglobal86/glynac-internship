@@ -1,0 +1,5 @@
+[ubuntu_targets]
+ubuntu-server ansible_host=YOUR_SERVER_IP ansible_port=22 ansible_user=YOUR_SSH_USER
+
+[ubuntu_targets:vars]
+ansible_python_interpreter=/usr/bin/python3
