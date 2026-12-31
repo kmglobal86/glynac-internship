@@ -91,8 +91,8 @@
       ansible.builtin.debug:
         msg:
           - "Host: {{ inventory_hostname }}"
-          - "OS: Ubuntu {{ ansible_distribution_version }}"
-          - "Codename: {{ ansible_distribution_release }}"
+          - "OS: Ubuntu {{ ansible_facts['distribution_version'] }}"
+          - "Codename: {{ ansible_facts['distribution_release'] }}"
           - "Root free space: {{ root_free_mb }} MB"
           - "APT locks: available"
 
@@ -129,12 +129,14 @@
       changed_when: false
       failed_when: security_update_candidates.rc != 0
       check_mode: false
+      when: not (full_upgrade | bool)
 
     - name: Display selected security package candidates
       ansible.builtin.debug:
         msg: >-
           Security packages selected:
           {{ security_update_candidates.stdout_lines | default([]) }}
+      when: not (full_upgrade | bool)
 
     - name: Apply only selected security package versions
       ansible.builtin.apt:
@@ -143,12 +145,23 @@
         default_release: "{{ security_apt_release }}"
         update_cache: false
       register: patch_result
-      when: security_update_candidates.stdout_lines | length > 0
+      when:
+        - not (full_upgrade | bool)
+        - security_update_candidates.stdout_lines | default([]) | length > 0
+
+    - name: Apply full upgrade when explicitly enabled
+      ansible.builtin.apt:
+        upgrade: dist
+        update_cache: false
+      register: patch_result
+      when: full_upgrade | bool
 
     - name: Report when no security updates are available
       ansible.builtin.debug:
         msg: "No applicable security updates were found."
-      when: security_update_candidates.stdout_lines | length == 0
+      when:
+        - not (full_upgrade | bool)
+        - security_update_candidates.stdout_lines | default([]) | length == 0
     # PHASE 4: OPTIONAL HOTFIX PACKAGES
     # ---------------------------------------------------------
 
@@ -319,23 +332,28 @@
         mode: "0755"
       delegate_to: localhost
       become: false
+      check_mode: false
 
     - name: Generate patch execution report
       ansible.builtin.copy:
         dest: >-
           {{ playbook_dir ~ '/' ~ evidence_directory ~ '/' ~
-             inventory_hostname ~ '-patch-report.txt' }}
+             inventory_hostname ~ '-' ~
+             ansible_facts['date_time']['iso8601_basic'] ~
+             '-patch-report.txt' }}
         mode: "0644"
         content: |
           Ubuntu Security Patching Report
           =================================
 
-          Timestamp: {{ ansible_date_time.iso8601 }}
+          Timestamp: {{ ansible_facts['date_time']['iso8601'] }}
           Host: {{ inventory_hostname }}
-          OS: Ubuntu {{ ansible_distribution_version }}
-          Codename: {{ ansible_distribution_release }}
+          OS: Ubuntu {{ ansible_facts['distribution_version'] }}
+          Codename: {{ ansible_facts['distribution_release'] }}
 
-          Update mode: Security only
+          Update mode: {{
+              'Full upgrade' if full_upgrade | bool
+              else 'Security only' }}
 
           Packages upgraded:
           {% if package_changes | length > 0 %}
@@ -362,6 +380,8 @@
           Patch task changed: {{ patch_result.changed | default(false) }}
       delegate_to: localhost
       become: false
+      changed_when: false
+      check_mode: false
 
     - name: Display final patch summary
       ansible.builtin.debug:

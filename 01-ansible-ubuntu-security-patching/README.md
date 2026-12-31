@@ -1,258 +1,393 @@
-# Ubuntu Security Patching with Ansible
+﻿# Ubuntu Security Patching with Ansible
 
 ## 1. Overview
 
-This project automates security package patching on authorized Ubuntu 24.04 LTS servers using Ansible.
+This project automates Ubuntu 24.04 LTS package patching on authorized Linux servers using Ansible.
 
-The playbook performs target validation, checks system readiness, identifies security updates, applies selected security patches, verifies the results, and generates an execution report.
+The automation validates the target operating system and system readiness, refreshes APT metadata, applies security updates or a full package upgrade, verifies the result, and generates a timestamped execution report.
+
+The project demonstrates remote Linux administration, configuration management, security patch automation, execution validation, and evidence-based reporting.
 
 ## 2. Architecture
 
-- Controller: WSL Ubuntu
-- Managed target: Ubuntu 24.04 LTS
-- Lab environment: VirtualBox Ubuntu VM
-- Connection: SSH
-- Automation: Ansible Core
-- Containerization: Not required
-- Patching scope: Ubuntu security updates
+| Component | Implementation |
+|---|---|
+| Ansible Controller | Ubuntu on WSL2 |
+| Managed Target | Ubuntu 24.04 LTS |
+| Lab Environment | VirtualBox Ubuntu VM |
+| Connectivity | SSH |
+| Automation | Ansible Core |
+| Configuration | YAML |
+| Package Manager | APT |
+| Validation | Ansible Lint and Yamllint |
+| Containerization | Not required |
+
+The Ansible controller connects to the managed Ubuntu server through SSH and executes the patching workflow remotely with privilege escalation.
 
 ## 3. Project Structure
 
 ```text
 01-ansible-ubuntu-security-patching/
-├── .gitignore
-├── ansible.cfg
-├── README.md
-├── requirements.txt
-├── inventory/
-│   ├── hosts.ini
-│   └── hosts.ini.example
-├── playbooks/
-│   └── security-patching.yml
-├── vars/
-│   └── main.yml
-└── evidence/
-    ├── 01-environment/
-    ├── 02-dry-run/
-    ├── 03-real-run/
-    ├── 04-verification/
-    ├── 05-failure-test/
-    ├── 06-lint/
-    ├── reports/
-    └── screenshots/
+|-- .gitignore
+|-- ansible.cfg
+|-- README.md
+|-- requirements.txt
+|-- inventory/
+|   |-- hosts.ini
+|   |-- hosts.ini.example
+|-- playbooks/
+|   |-- security-patching.yml
+|-- vars/
+|   |-- main.yml
+|-- evidence/
+    |-- reports/
+    |-- run-outputs/
+    |-- screenshots/
 ```
 
 ## 4. Requirements
 
 ### Controller
 
-- Windows with WSL2
-- Ubuntu distribution on WSL
+- Windows 10/11
+- WSL2
+- Ubuntu on WSL2
 - Python 3
-- SSH client
 - Ansible Core
 - Ansible Lint
 - Yamllint
+- SSH client
 
 ### Managed Target
 
 - Ubuntu 24.04 LTS
-- SSH server
-- Python 3
-- A reachable SSH address
-- Sudo privileges for the Ansible user
+- SSH server enabled
+- A reachable SSH connection
+- A user account with sudo privileges
+- APT package manager
+
+### Lab Environment
+
+VirtualBox is used to provide the Ubuntu managed target for this project. The automation itself is not limited to VirtualBox and can be adapted for authorized remote Ubuntu servers.
 
 ## 5. Controller Setup
 
-Run these commands in the WSL Ubuntu terminal from the project root.
+Run the following commands inside the WSL Ubuntu terminal.
 
-Create and activate a Python virtual environment:
+### Create and activate a Python virtual environment
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv ~/.venvs/glynac-ansible
+source ~/.venvs/glynac-ansible/bin/activate
 ```
 
-Install project dependencies:
+### Install project dependencies
 
 ```bash
-python -m pip install --upgrade pip
+pip install --upgrade pip
 pip install -r requirements.txt
+```
+
+### Verify installed tools
+
+```bash
+ansible --version
+ansible-lint --version
+yamllint --version
 ```
 
 ## 6. Inventory Configuration
 
-Create the local inventory from the example:
+The inventory defines the managed Ubuntu hosts and their connection settings.
 
-```bash
-cp inventory/hosts.ini.example inventory/hosts.ini
-```
+The project includes:
 
-Edit `inventory/hosts.ini` and configure the target server's reachable SSH address, port, and username.
+- `inventory/hosts.ini.example` â€” example inventory configuration.
+- `inventory/hosts.ini` â€” local environment-specific inventory.
 
-Example:
+Example inventory:
 
 ```ini
 [ubuntu_targets]
-ubuntu-server ansible_host=192.0.2.10 ansible_port=22 ansible_user=ubuntu
+glynac-vm ansible_host=YOUR_HOST ansible_port=YOUR_SSH_PORT ansible_user=YOUR_USER ansible_ssh_private_key_file=YOUR_PRIVATE_KEY_PATH
 
 [ubuntu_targets:vars]
-ansible_python_interpreter=/usr/bin/python3
+ansible_connection=ssh
 ```
 
-The example IP address is a documentation placeholder. Replace it with the actual target address.
+Replace the example values with the actual SSH connection details of the authorized target server.
 
-The local `inventory/hosts.ini` file is excluded from Git to avoid committing environment-specific connection details.
+The actual `inventory/hosts.ini` is environment-specific and should not be committed to the public repository.
 
-Verify SSH connectivity before running Ansible:
+### Test connectivity
 
 ```bash
-ansible all -m ping
+ansible glynac-vm -m ping
+```
+
+A successful response should contain:
+
+```text
+SUCCESS
+"ping": "pong"
 ```
 
 ## 7. Configuration
 
-Review `vars/main.yml` before execution.
+Project variables are maintained in `vars/main.yml`.
 
-Important variables:
+| Variable | Default | Description |
+|---|---|---|
+| `required_ubuntu_release` | `noble` | Required Ubuntu release |
+| `min_root_free_mb` | `2048` | Minimum required root filesystem free space |
+| `security_apt_release` | `noble-security` | Security update repository |
+| `full_upgrade` | `false` | Controls security-only or full upgrade mode |
+| `hotfix_packages` | `[]` | Optional packages for targeted hotfix installation |
+| `reboot_if_required` | `false` | Enables automatic reboot when required |
+| `reboot_timeout` | `900` | Maximum reboot wait time |
+| `reboot_connect_timeout` | `10` | SSH connection timeout after reboot |
+| `reboot_post_delay` | `30` | Delay after the target becomes available |
+| `patch_serial` | `1` | Number of hosts patched at a time |
+| `patch_max_fail_percentage` | `0` | Allowed failure percentage |
+| `evidence_directory` | `../evidence/reports` | Controller-side report destination |
 
-| Variable | Purpose |
-|---|---|
-| `required_ubuntu_release` | Required Ubuntu release |
-| `min_root_free_mb` | Minimum required root filesystem free space |
-| `security_apt_release` | APT security repository pocket |
-| `hotfix_packages` | Optional packages with minimum required versions |
-| `reboot_if_required` | Enables automatic reboot when required |
-| `reboot_timeout` | Maximum reboot wait time |
-| `patch_serial` | Number of hosts patched per batch |
-| `patch_max_fail_percentage` | Maximum permitted failure percentage |
-| `evidence_directory` | Location for generated execution reports |
+### Default patching policy
 
-Review all values and confirm they match the intended target environment.
+- Security-only patching is enabled by default.
+- Full package upgrade is disabled by default.
+- Automatic reboot is disabled by default.
+- Optional hotfix package installation is disabled by default.
+- Hosts are patched one at a time by default.
+
+These settings can be overridden through Ansible extra variables when executing the playbook.
 
 ## 8. Validation and Quality Checks
 
-Run the following commands from the project root in WSL Ubuntu.
+Run the following commands from the project directory inside WSL Ubuntu.
 
-Check playbook syntax:
+### YAML validation
+
+```bash
+yamllint playbooks/security-patching.yml vars/main.yml
+```
+
+### Playbook syntax validation
 
 ```bash
 ansible-playbook playbooks/security-patching.yml --syntax-check
 ```
 
-Run Ansible Lint:
+### Ansible lint validation
 
 ```bash
 ansible-lint playbooks/security-patching.yml
 ```
 
-Run YAML lint:
+### Connectivity validation
 
 ```bash
-yamllint .
+ansible glynac-vm -m ping
 ```
 
-Confirm inventory and SSH connectivity:
-
-```bash
-ansible-inventory --graph
-ansible all -m ping
-```
-
-Resolve validation errors before proceeding.
+These checks validate YAML formatting, playbook syntax, Ansible best practices, and SSH connectivity before execution.
 
 ## 9. Execution
 
-### Dry Run
+The playbook supports security-only patching and full package upgrades.
 
-Review the proposed changes without applying package updates:
+Privilege escalation is required for package management operations. The `-K` option prompts for the managed target's sudo password when necessary.
 
-```bash
-ansible-playbook playbooks/security-patching.yml --check --diff
-```
-
-Review the output before performing the actual patching operation.
-
-### Real Execution
-
-Run the patching playbook:
+### 9.1 Security-only dry run
 
 ```bash
-ansible-playbook playbooks/security-patching.yml
+ansible-playbook playbooks/security-patching.yml --check --diff -K -e "full_upgrade=false"
 ```
 
-The playbook performs its configured prechecks, security patching, post-patching verification, and report generation.
+### 9.2 Security-only execution
 
-Automatic reboot is disabled by default. Review the reboot policy before changing it.
+```bash
+ansible-playbook playbooks/security-patching.yml -K -e "full_upgrade=false"
+```
+
+### 9.3 Full-upgrade dry run
+
+```bash
+ansible-playbook playbooks/security-patching.yml --check --diff -K -e "full_upgrade=true"
+```
+
+### 9.4 Full-upgrade execution
+
+```bash
+ansible-playbook playbooks/security-patching.yml -K -e "full_upgrade=true"
+```
+
+### Execution modes
+
+| Mode | Behaviour |
+|---|---|
+| Security-only | Applies available security updates |
+| Full upgrade | Applies available package upgrades |
+| Check mode | Predicts changes without applying package changes |
+| Diff mode | Displays supported configuration differences |
+
+Check mode is a simulation and does not replace a real execution.
 
 ## 10. Verification
 
-After execution, verify:
+After patching, the project performs post-execution validation.
 
-- The playbook completed without failed or unreachable hosts.
-- The target remains accessible over SSH.
-- No applicable security updates remain.
-- Package changes are correctly recorded.
-- Reboot status is correctly reported.
-- The generated report contains the expected execution details.
+The workflow includes:
 
-Review the generated report under:
+- Checking the target's availability.
+- Verifying package state.
+- Checking remaining security update candidates.
+- Checking whether a reboot is required.
+- Recording package changes.
+- Generating a timestamped execution report.
 
-```text
-evidence/reports/
+Additional manual verification commands:
+
+### Check pending package upgrades
+
+```bash
+sudo apt-get -s dist-upgrade
+```
+
+### Check package database consistency
+
+```bash
+sudo dpkg --audit
+```
+
+### Check reboot requirement
+
+```bash
+if [ -f /var/run/reboot-required ]; then
+    cat /var/run/reboot-required
+else
+    echo "No reboot required"
+fi
 ```
 
 ## 11. Evidence Management
 
-Store project execution evidence in the corresponding directories:
+Execution evidence is maintained under the `evidence/` directory.
 
-| Directory | Evidence |
-|---|---|
-| `01-environment/` | Controller and target environment details |
-| `02-dry-run/` | Dry-run output |
-| `03-real-run/` | Actual patching execution |
-| `04-verification/` | Post-patching verification |
-| `05-failure-test/` | Failure handling test evidence |
-| `06-lint/` | Syntax and lint validation |
-| `reports/` | Generated patch reports |
-| `screenshots/` | Relevant execution screenshots |
+### Reports
 
-Only store genuine execution output and screenshots. Do not represent planned or unexecuted tests as completed.
+`evidence/reports/`
+
+Contains timestamped reports generated by the playbook.
+
+### Run outputs
+
+`evidence/run-outputs/`
+
+Contains saved command outputs for important execution and verification stages.
+
+### Screenshots
+
+`evidence/screenshots/`
+
+Contains selected screenshots demonstrating important project milestones.
+
+Evidence is maintained to support execution review, troubleshooting, and project verification.
 
 ## 12. Safety Considerations
 
-- Run only against dedicated test systems or authorized servers.
-- Verify the target identity and SSH connectivity before patching.
-- Review the package changes before real execution.
-- Keep automatic reboot disabled unless explicitly approved.
-- Ensure sufficient disk space before patching.
-- Protect SSH credentials and private keys.
-- Do not commit local credentials or environment-specific inventory files.
+- Execute patching only on authorized systems.
+- Validate the target operating system before applying updates.
+- Check available disk space before patching.
+- Check for APT and DPKG lock conflicts.
+- Check for active package management processes.
+- Use security-only patching as the default policy.
+- Review full-upgrade changes before execution.
+- Keep automatic reboot disabled unless explicitly required.
+- Use rolling execution controls for multi-host environments.
+- Maintain suitable backups or VM snapshots before significant upgrades.
 
 ## 13. Rollback and Recovery
 
 APT package downgrades are not guaranteed.
 
-For the VirtualBox lab environment, take a verified VM snapshot before patching when possible.
+For recovery, use a verified VM snapshot or system backup where available.
 
-If recovery is required:
+Before attempting manual recovery:
 
-1. Stop further patching operations.
-2. Review the generated report and execution logs.
-3. Assess the impact of the package changes.
-4. Restore the verified VM snapshot or system backup if necessary.
-5. Verify SSH connectivity and system health after recovery.
+- Review package and service impact.
+- Confirm the recovery point is valid.
+- Assess application compatibility.
+- Verify system and service health after recovery.
 
-For dedicated servers, use the organization's approved backup and recovery procedure.
+A successful patching run does not replace a tested backup and recovery strategy.
 
-## 14. Execution Status
+## 14. Execution Results
 
-A successful syntax check or dry run does not mean patching is complete.
+The following results were verified in the project lab.
 
-The task is considered successfully executed only after:
+### Quality validation
 
-- The real playbook run completes successfully.
-- Post-patching verification passes.
-- The target remains accessible.
-- The execution report is reviewed.
-- Required evidence is organized and reviewed.
+| Validation | Result |
+|---|---|
+| YAML lint | Passed |
+| Playbook syntax check | Passed |
+| Ansible lint | Passed |
+| SSH connectivity | Passed |
+
+### Full package upgrade
+
+The full-upgrade execution completed successfully against the Ubuntu 24.04 LTS VirtualBox target.
+
+| Verification | Result |
+|---|---|
+| Package upgrades | 45 packages upgraded |
+| Newly installed packages | 0 |
+| Removed packages | 0 |
+| Failed hosts | 0 |
+| Unreachable hosts | 0 |
+| DPKG audit | Clean |
+| Remaining package upgrades | None |
+| Reboot required | No |
+
+### Idempotency verification
+
+The playbook was executed again after the full upgrade.
+
+| Verification | Result |
+|---|---|
+| Package changes | 0 |
+| Failed hosts | 0 |
+| Unreachable hosts | 0 |
+| Remaining security updates | None |
+
+The second execution confirmed that no additional package changes were required.
+
+### Execution status
+
+The core patching workflow, full-upgrade execution, post-patching verification, and idempotency check completed successfully in the lab environment.
+
+Optional hotfix installation, automatic reboot, and negative failure scenarios are configurable but are not claimed as tested in this execution.
+
+## 15. Completion Criteria
+
+The project considers the core workflow validated when:
+
+- The controller can connect to the managed Ubuntu target.
+- YAML and playbook syntax checks pass.
+- Ansible lint validation passes.
+- The playbook completes without execution errors.
+- Package state is verified after execution.
+- Remaining security updates are checked.
+- Reboot status is checked.
+- A timestamped execution report is generated.
+- Evidence is retained for important execution stages.
+
+Live patching is not considered complete until the playbook has successfully run against the target and post-patching verification and evidence have been reviewed.
+
+---
+
+**Project:** Ubuntu Security Patching with Ansible
+**Platform:** Ubuntu 24.04 LTS
+**Automation:** Ansible
+**Controller:** Ubuntu on WSL2
+**Lab Target:** VirtualBox Ubuntu VM

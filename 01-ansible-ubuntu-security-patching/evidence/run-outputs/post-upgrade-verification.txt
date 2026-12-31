@@ -1,0 +1,9 @@
+/home/kawsar/.venvs/glynac-ansible/lib/python3.12/site-packages/ansible/_internal/_ssh/_ssh_agent.py:18: CryptographyDeprecationWarning: DSA is deprecated and support will be removed in a future release. Use a more modern signature algorithm.
+  from cryptography.hazmat.primitives.asymmetric.dsa import (
+glynac-vm | CHANGED | rc=0 >>
+===== APT UPGRADE CHECK =====
+Calculating upgrade...
+0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
+===== DPKG AUDIT =====
+===== REBOOT STATUS =====
+No reboot required

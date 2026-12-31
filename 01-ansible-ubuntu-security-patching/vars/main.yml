@@ -5,6 +5,7 @@ min_root_free_mb: 2048
 
 # APT update policy
 security_apt_release: "noble-security"
+full_upgrade: false
 
 # Optional hotfix packages
 # Example:

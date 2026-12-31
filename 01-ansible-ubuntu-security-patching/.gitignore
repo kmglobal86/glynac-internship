@@ -34,3 +34,6 @@ inventory/hosts.ini
 
 # Legacy root reports; canonical evidence is under evidence/reports
 /reports/
+
+# Local VM troubleshooting screenshots
+/vm-*.png
