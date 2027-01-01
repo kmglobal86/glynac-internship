@@ -1,0 +1,3 @@
+glynac-test | CHANGED | rc=0 >>
+curl 8.5.0-2ubuntu10
+libcurl4t64 8.5.0-2ubuntu10

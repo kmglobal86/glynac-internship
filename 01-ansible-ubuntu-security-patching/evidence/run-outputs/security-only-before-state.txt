@@ -1,0 +1,8 @@
+glynac-test | CHANGED | rc=0 >>
+Desired=Unknown/Install/Remove/Purge/Hold
+| Status=Not/Inst/Conf-files/Unpacked/halF-conf/Half-inst/trig-aWait/Trig-pend
+|/ Err?=(none)/Reinst-required (Status,Err: uppercase=bad)
+||/ Name              Version         Architecture Description
++++-=================-===============-============-==============================================================
+ii  curl              8.5.0-2ubuntu10 amd64        command line tool for transferring data with URL syntax
+ii  libcurl4t64:amd64 8.5.0-2ubuntu10 amd64        easy-to-use client-side URL transfer library (OpenSSL flavour)

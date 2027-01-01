@@ -1,0 +1,6 @@
+glynac-test | CHANGED | rc=0 >>
+===== POST REBOOT VERIFICATION =====
+2027-01-01 17:50:52
+ 18:15:42 up 24 min,  1 user,  load average: 0.03, 0.03, 0.00
+
+REBOOT_REQUIRED=no

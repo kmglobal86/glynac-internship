@@ -1,0 +1,50 @@
+/home/kawsar/.venvs/glynac-ansible/lib/python3.12/site-packages/ansible/_internal/_ssh/_ssh_agent.py:18: CryptographyDeprecationWarning: DSA is deprecated and support will be removed in a future release. Use a more modern signature algorithm.
+  from cryptography.hazmat.primitives.asymmetric.dsa import (
+
+PLAY [Ubuntu 24.04 security patching] ******************************************
+
+TASK [Read operating system release information] *******************************
+ok: [glynac-test]
+
+TASK [Validate Ubuntu 24.04 Noble] *********************************************
+ok: [glynac-test] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Check root filesystem available space] ***********************************
+ok: [glynac-test]
+
+TASK [Calculate root filesystem free space] ************************************
+ok: [glynac-test]
+
+TASK [Validate root filesystem free space] *************************************
+ok: [glynac-test] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Verify fuser is available for APT lock checks] ***************************
+ok: [glynac-test]
+
+TASK [Stop if fuser is unavailable] ********************************************
+skipping: [glynac-test]
+
+TASK [Check APT and dpkg locks] ************************************************
+[ERROR]: Task failed: Module failed: A 'failed_when' expression evaluated to 'True'.
+Origin: /mnt/d/Glynac-Internship/01-ansible-ubuntu-security-patching/playbooks/security-patching.yml:69:7
+
+67       when: not fuser_check.stat.exists
+68
+69     - name: Check APT and dpkg locks
+         ^ column 7
+
+fatal: [glynac-test]: FAILED! => {"changed": false, "changed_when_result": false, "cmd": "for lock in  /var/lib/dpkg/lock-frontend  /var/lib/dpkg/lock  /var/lib/apt/lists/lock  /var/cache/apt/archives/lock\ndo\n  if fuser \"$lock\" >/dev/null 2>&1; then\n    echo \"APT lock is held: $lock\"\n    exit 1\n  fi\ndone\necho \"All APT locks are available.\"\n", "delta": "0:00:00.036419", "end": "2027-01-01 18:19:37.880485", "failed_when_result": true, "failed_when_suppressed_exception": "(traceback unavailable)", "msg": "The command exited with a non-zero return code.", "rc": 1, "start": "2027-01-01 18:19:37.844066", "stderr": "", "stderr_lines": [], "stdout": "APT lock is held: /var/lib/dpkg/lock-frontend", "stdout_lines": ["APT lock is held: /var/lib/dpkg/lock-frontend"]}
+
+NO MORE HOSTS LEFT *************************************************************
+
+NO MORE HOSTS LEFT *************************************************************
+
+PLAY RECAP *********************************************************************
+glynac-test                : ok=6    changed=0    unreachable=0    failed=1    skipped=1    rescued=0    ignored=0   
+

@@ -1,0 +1,22 @@
+Ubuntu Security Patching Report
+=================================
+
+Timestamp: 2027-01-01T18:46:54Z
+Host: glynac-test
+OS: Ubuntu 24.04
+Codename: noble
+
+Update mode: Security only
+
+Packages upgraded:
+- curl: 8.5.0-2ubuntu10 -> 8.5.0-2ubuntu10.18
+- libcurl4t64: 8.5.0-2ubuntu10 -> 8.5.0-2ubuntu10.18
+
+Reboot required: False
+Reboot performed: False
+Reboot pending: False
+
+Remaining security updates:
+- None
+
+Patch task changed: False

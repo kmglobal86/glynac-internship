@@ -1,0 +1,21 @@
+Ubuntu Security Patching Report
+=================================
+
+Timestamp: 2027-01-01T18:21:54Z
+Host: glynac-test
+OS: Ubuntu 24.04
+Codename: noble
+
+Update mode: Security only
+
+Packages upgraded:
+- No package version changes detected.
+
+Reboot required: False
+Reboot performed: False
+Reboot pending: False
+
+Remaining security updates:
+- None
+
+Patch task changed: False

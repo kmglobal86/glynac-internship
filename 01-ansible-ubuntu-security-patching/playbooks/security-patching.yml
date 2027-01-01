@@ -1,6 +1,6 @@
 ---
 - name: Ubuntu 24.04 security patching
-  hosts: ubuntu_targets
+  hosts: all
   become: true
   gather_facts: false
 
@@ -21,6 +21,7 @@
       register: os_release_check
       check_mode: false
       changed_when: false
+      failed_when: false
 
     - name: Validate Ubuntu 24.04 Noble
       ansible.builtin.assert:
@@ -56,7 +57,14 @@
       ansible.builtin.stat:
         path: /usr/bin/fuser
       register: fuser_check
-      failed_when: not fuser_check.stat.exists
+      failed_when: false
+
+    - name: Stop if fuser is unavailable
+      ansible.builtin.fail:
+        msg: >-
+          Cannot verify APT locks because /usr/bin/fuser is missing.
+          Install the psmisc package before running this playbook.
+      when: not fuser_check.stat.exists
 
     - name: Check APT and dpkg locks
       ansible.builtin.shell: |
@@ -162,6 +170,7 @@
       when:
         - not (full_upgrade | bool)
         - security_update_candidates.stdout_lines | default([]) | length == 0
+    # ---------------------------------------------------------
     # PHASE 4: OPTIONAL HOTFIX PACKAGES
     # ---------------------------------------------------------
 
@@ -170,31 +179,99 @@
         that:
           - item.name is defined
           - item.min_version is defined
-          - item.name | length > 0
-          - item.min_version | length > 0
+          - item.name | string | length > 0
+          - item.min_version | string | length > 0
         fail_msg: "Each hotfix requires a package name and minimum version."
       loop: "{{ hotfix_packages }}"
       loop_control:
         label: "{{ item.name | default('undefined package') }}"
 
-    - name: Apply configured hotfix packages  # noqa: package-latest
-      ansible.builtin.apt:
-        name: "{{ item.name }}"
-        state: latest
-        default_release: "{{ security_apt_release }}"
+    - name: Plan hotfix package versions before making changes
+      ansible.builtin.shell: |
+        set -o pipefail
+        package={{ item.name | quote }}
+        minimum={{ item.min_version | quote }}
+        release={{ security_apt_release | quote }}
+
+        installed_version="$(dpkg-query -W \
+          -f='${Version}' "$package" 2>/dev/null || true)"
+
+        if [ -n "$installed_version" ] &&
+           dpkg --compare-versions "$installed_version" ge "$minimum"; then
+          echo "SKIP|$installed_version"
+          exit 0
+        fi
+
+        simulation="$(apt-get -s -o Debug::NoLocking=1 \
+          -t "$release" install "$package" 2>&1)" || {
+          echo "$simulation"
+          exit 1
+        }
+
+        candidate="$(printf '%s\n' "$simulation" | awk \
+          -v package="$package" -v release="$release" '
+          $1 == "Inst" && $2 == package && index($0, release) {
+            for (i = 3; i <= NF; i++) {
+              if (substr($i, 1, 1) == "(") {
+                version = substr($i, 2)
+                sub(/\)$/, "", version)
+                print version
+                exit
+              }
+            }
+          }')"
+
+        if [ -z "$candidate" ]; then
+          echo "No upgrade candidate found for $package in $release."
+          exit 1
+        fi
+
+        if ! dpkg --compare-versions "$candidate" ge "$minimum"; then
+          echo "Package: $package"
+          echo "Required minimum: $minimum"
+          echo "Available candidate: $candidate"
+          exit 1
+        fi
+
+        echo "INSTALL|$candidate"
+      args:
+        executable: /bin/bash
+      register: hotfix_plan
+      changed_when: false
+      failed_when: hotfix_plan.rc != 0
       loop: "{{ hotfix_packages }}"
       loop_control:
         label: "{{ item.name }}"
       when: hotfix_packages | length > 0
+      check_mode: false
+
+    - name: Display hotfix package plan
+      ansible.builtin.debug:
+        msg: "{{ item.item.name }}: {{ item.stdout }}"
+      loop: "{{ hotfix_plan.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: hotfix_packages | length > 0
+
+    - name: Apply validated hotfix package versions  # noqa: package-latest
+      ansible.builtin.apt:
+        name: "{{ item.item.name }}={{ item.stdout.split('|')[1] }}"
+        state: present
+        default_release: "{{ security_apt_release }}"
+        update_cache: false
+      loop: "{{ hotfix_plan.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - hotfix_packages | length > 0
+        - item.stdout.split('|')[0] == 'INSTALL'
 
     - name: Verify configured hotfix minimum versions
       ansible.builtin.shell: |
-        installed_version="$(dpkg-query -W
-          -f='${Version}' "{{ item.name }}" 2>/dev/null)" || {
-          exit 1
-        }
+        installed_version="$(dpkg-query -W \
+          -f='${Version}' "{{ item.name }}" 2>/dev/null)" || exit 1
 
-        if ! dpkg --compare-versions "$installed_version" ge
+        if ! dpkg --compare-versions "$installed_version" ge \
           "{{ item.min_version }}"; then
           echo "Required: {{ item.min_version }}"
           echo "Installed: $installed_version"
@@ -213,8 +290,6 @@
       when:
         - hotfix_packages | length > 0
         - not ansible_check_mode
-
-    # ---------------------------------------------------------
     # PHASE 5: REBOOT DECISION
     # ---------------------------------------------------------
 
@@ -377,7 +452,6 @@
           - None
           {% endif %}
 
-          Patch task changed: {{ patch_result.changed | default(false) }}
       delegate_to: localhost
       become: false
       changed_when: false
