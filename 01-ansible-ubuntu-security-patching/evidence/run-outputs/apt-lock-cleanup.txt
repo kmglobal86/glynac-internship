@@ -1,0 +1,2 @@
+glynac-test | CHANGED | rc=0 >>
+APT_LOCK_RELEASED

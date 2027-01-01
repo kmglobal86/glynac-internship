@@ -1,0 +1,5 @@
+glynac-test | CHANGED | rc=0 >>
+===== BEFORE REBOOT TEST =====
+2027-01-01 16:51:14
+
+REBOOT_REQUIRED=no
